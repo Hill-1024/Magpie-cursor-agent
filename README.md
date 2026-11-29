@@ -34,7 +34,8 @@
 | 维度 | 说明 |
 | :--- | :--- |
 | **原生 Agent 接入** | 直接接入 Cursor 原生 Agent（保留其本地上下文、工具执行、MCP 与沙箱机制），仅在请求层进行协议转换与模型路由转发。 |
-| **目录与能力透传** | 实时拉取 Magpie 模型目录并热更新至 Cursor，按模型真实能力暴露上下文窗口、`efforts` 推理强度以及 `Fast` / `Ultrafast` 等多档 `serviceTiers` 加速等级。 |
+| **无订阅也可用** | 不依赖 Cursor 付费订阅或 Cursor 反代；本地账号模式只在 Cursor 尚未登录时写入合成账号，Magpie 模型带固定非敏感本地凭据暴露给 Cursor，真实 Cursor 登录不会被覆盖。 |
+| **目录与能力透传** | 实时拉取 Magpie 模型目录并热更新至 Cursor，按模型真实能力暴露上下文窗口、`efforts` 推理强度以及 `Fast` / `Ultrafast` 等多档 `serviceTiers` 加速等级。网关短暂重启时保留最近一次目录，避免模型列表被清空。 |
 | **分角色模型路由** | 在 Magpie 侧栏 **「Cursor 角色模型」** 页统一配置主对话之外的 9 类专用职责（含 Auto-review 权限审查与 `explore` / `shell` / `generalPurpose` / `browser-use` 子代理细分），保存后约 1 秒热生效。 |
 | **零依赖洁净实现** | 纯 ESM JavaScript 编写，无 `node_modules`、无预编译可执行文件；内置 JSONC 编辑器、ASN.1 DER X.509 证书签发器与 Protobuf Wire 编解码器。 |
 | **可信透明与隔离** | 全量核心文件由 `integrity.json` 做 SHA-256 校验；对话与上下文 Blob 仅驻留内存不落盘；仅本地 TLS 桥接 `*.cursor.sh`，其余域名原生 TCP 透传。 |
@@ -100,6 +101,7 @@ setup.cmd
 安装完成后：
 1. 打开 **Magpie → Agents**，开启 **Cursor · Magpie Bridge** 并选择主模型与推理强度。
 2. 无需重启 Cursor，即可在 Cursor 中直接看到 Magpie 同步的模型列表。
+3. 没有 Cursor 订阅时保持 **无订阅本地账号模式** 开启；若已登录真实 Cursor 账号，该模式不会覆盖登录状态。
 
 ---
 
@@ -112,7 +114,7 @@ setup.cmd
 
 | 配置字段 | 适用场景 / 对应 Cursor RPC | 默认行为 |
 | :--- | :--- | :--- |
-| `autoRouterModel` | Cursor 原生 `Auto` 模式的路由控制模型 | 留空默认使用 `cursor/auto`，失败时以 `cursor/auto-smart` 重试；无 Cursor 供应商时回退主模型 |
+| `autoRouterModel` | Cursor 原生 `Auto` 模式的路由控制模型 | 留空默认使用 Magpie 主模型，无需 Cursor 订阅；显式填写 `cursor/auto` 时仍保留原生 Cursor 路由 |
 | `subagentModel` | 通用派生子代理（Explore / Shell / Task 等） | 留空沿用主模型 |
 | `subagentTypeModels` | 按子代理类型细分：`explore` · `shell` · `generalPurpose` · `browser-use` | 留空沿用 `subagentModel` / 主模型 |
 | `bugbotModel` | Bugbot 自动审阅、`StreamBugBot`、`StreamBugBotLinter`、`StreamDiffReview` | 留空沿用主模型 |
@@ -137,6 +139,7 @@ setup.cmd
   - 仅对 `*.cursor.sh` 执行本地 TLS 协议桥接，非 Cursor 域名通过原生 TCP 透传；
   - 遥测与部分账号/配置探针在本地隔离应答，减少不必要的外部上报；
   - Magpie 网关地址与诊断配置服务均强制校验为本机回环 HTTP（`127.0.0.1` / `localhost` / `::1`）。
+  - Cursor 模型列表只携带固定本地路由标记 `cursor-magpie-local`，不会暴露 Magpie 网关密钥；本地账号只在 Cursor 未登录时写入。
 
 ---
 

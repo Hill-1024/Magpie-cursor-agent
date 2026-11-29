@@ -16,6 +16,7 @@ import {
 } from '../lib/cursor-schemas.js';
 import { isCursorHost, startMitmProxy } from '../lib/mitm-proxy.js';
 import { streamOpenAiChat } from '../lib/openai-stream.js';
+import { localAccountToken } from '../lib/local-account.js';
 import { generateLocalCa } from '../lib/x509.js';
 
 function openConnectTunnel(proxyPort, authority) {
@@ -192,12 +193,12 @@ test('MITM proxy handles Cursor HTTP/1.1 & HTTP/2 locally while tunneling non-Cu
     'Auto'
   );
 
-  // 3. GetUsableModels omits BYOK apiKeyCredentials so Cursor local loop activates and never exposes Magpie's gateway key
+  // 3. GetUsableModels carries a fixed local routing credential, never Magpie's gateway key
   const usableResp = await h1PostOverProxy(proxy.port, ca.certPem, '/agent.v1.AgentService/GetUsableModels', Buffer.alloc(0));
   const decodedUsable = decodeCursor('UsableModelsAddition', usableResp.body);
   assert.equal(decodedUsable.models[0].modelId, 'deepseek/deepseek-chat');
-  assert.equal(decodedUsable.models[0].apiKeyCredentials, undefined);
-  assert.ok(decodedUsable.models.some(entry => entry.modelId === 'default' && entry.displayModelId === 'auto'));
+  assert.deepEqual(decodedUsable.models[0].apiKeyCredentials, { apiKey: 'cursor-magpie-local' });
+  assert.ok(!decodedUsable.models.some(entry => entry.modelId === 'default'));
 
   // 4. WriteGitCommitMessage routes through local Magpie gateway
   const commitReq = encodeCursor('WriteGitCommitMessageRequest', { diffs: ['+ console.log("hi");'] });
@@ -279,10 +280,6 @@ test('MITM proxy blocks analytics, telemetry, Statsig, and local-token auth loca
   for (const blockedPath of [
     '/aiserver.v1.AnalyticsService/TrackEvents',
     '/aiserver.v1.TelemetryService/RecordEvent',
-    '/aiserver.v1.DashboardService/GetEffectiveUserPlugins',
-    '/aiserver.v1.DashboardService/GetUserPrivacyMode',
-    '/aiserver.v1.DashboardService/GetTeamReposOrEmptyIfNotInTeam',
-    '/aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam',
     '/aiserver.v1.NetworkService/IsConnected',
   ]) {
     const resp = await h1PostOverProxy(proxy.port, ca.certPem, blockedPath, Buffer.from([1, 2, 3]));
@@ -300,6 +297,28 @@ test('MITM proxy blocks analytics, telemetry, Statsig, and local-token auth loca
   );
   assert.equal(localAuthResp.status, 200);
   assert.equal(localAuthResp.body.length, 0);
+
+  const localEmailResp = await h1PostOverProxy(
+    proxy.port,
+    ca.certPem,
+    '/aiserver.v1.AuthService/GetEmail',
+    Buffer.alloc(0),
+    'application/proto',
+    { Authorization: 'Bearer cursor-magpie-local' }
+  );
+  assert.equal(localEmailResp.status, 200);
+
+  const localMeResp = await h1PostOverProxy(
+    proxy.port,
+    ca.certPem,
+    '/aiserver.v1.DashboardService/GetMe',
+    Buffer.alloc(0),
+    'application/proto',
+    { Authorization: `Bearer ${localAccountToken()}` }
+  );
+  assert.equal(localMeResp.status, 200);
+  assert.equal(decodeCursor('GetMeResponse', localMeResp.body).authId, 'cursor-magpie-local');
+  assert.equal(decodeCursor('GetMeResponse', localMeResp.body).teamId, 900001);
 
   const exchangeResp = await h1PostOverProxy(
     proxy.port,

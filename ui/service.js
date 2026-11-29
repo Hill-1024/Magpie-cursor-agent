@@ -334,16 +334,16 @@
       labelSpan.className = 'cb-model-pill-label';
       labelSpan.textContent = isAutoRouter
         ? zh
-          ? '默认 cursor/auto'
-          : 'Default cursor/auto'
+          ? '默认 · Magpie 主模型'
+          : 'Default · Magpie main'
         : zh
           ? '沿用主模型'
           : 'Inherit main';
       btn.appendChild(labelSpan);
       btn.title = isAutoRouter
         ? zh
-          ? '默认 cursor/auto，失败时用 cursor/auto-smart 重试'
-          : 'Default cursor/auto, retrying cursor/auto-smart'
+          ? '留空时使用 Magpie 主模型，无需 Cursor 订阅'
+          : 'Empty uses the Magpie main model; no Cursor subscription required'
         : zh
           ? '未覆盖，沿用 Magpie 当前选中的主模型'
           : 'Inherits the active model selected in Magpie';
@@ -811,7 +811,7 @@
     const showDefaultOption =
       !pickerState.provider &&
       (!queryLower ||
-        'default inherit auto cursor/auto 默认 沿用主模型'.includes(queryLower));
+        'default inherit auto magpie 主模型 默认 沿用主模型'.includes(queryLower));
 
     const appendOption = ({ value, titleText, subText, ctxLabel = '', serviceTiers = [], color = '' }) => {
       const optIndex = pickerState.optionValues.length;
@@ -888,15 +888,15 @@
         value: '',
         titleText: isAutoRouter
           ? zh
-            ? '默认 · cursor/auto'
-            : 'Default · cursor/auto'
+            ? '默认 · Magpie 主模型'
+            : 'Default · Magpie main'
           : zh
             ? '沿用主模型（默认）'
             : 'Inherit main model (default)',
         subText: isAutoRouter
           ? zh
-            ? '仅作用于原生 Auto，失败时自动重试 cursor/auto-smart'
-            : 'Native Auto only; retries cursor/auto-smart on failure'
+            ? '无需 Cursor 订阅；留空时用主模型作为路由控制模型'
+            : 'No Cursor subscription required; empty uses the main model as router'
           : mainModel
             ? `${zh ? '当前主模型：' : 'Active: '}${mainModel}`
             : zh

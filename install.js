@@ -7,6 +7,7 @@ import { atomicWrite, restoreProxy } from './lib/settings.js';
 import { claimLock, releaseLock } from './lib/lock.js';
 import { clearPrivateInferenceConfig } from './lib/private-inference.js';
 import { selectPreferredRuntime } from './lib/runtime.js';
+import { ensureLocalCursorAccount } from './lib/local-account.js';
 import {
   activate,
   copyPayload,
@@ -135,6 +136,14 @@ async function main() {
       verifyPackage(sourceDir, runCommand, preferredRuntime.path);
       const engineScript = path.join(sourceDir, 'engine.js');
       clearPrivateInferenceConfig({ rootDir: targetPaths.root });
+      try {
+        const account = ensureLocalCursorAccount({
+          enabled: process.env.CURSOR_BRIDGE_LOCAL_ACCOUNT !== '0',
+        });
+        if (account.changed) console.log('已为无订阅用户准备本地 Cursor 账号状态（不会覆盖已登录账号）。');
+      } catch (error) {
+        console.warn(`提示：未能写入本地 Cursor 账号状态（${error?.message || error}）。`);
+      }
       initializeCertificate(engineScript, targetPaths, runCommand, { runtime: preferredRuntime.path });
       const releaseDir = stage(sourceDir, targetPaths, manifest.version, preferredRuntime.path);
 

@@ -31,10 +31,14 @@
       </div>
 
       <p class="cb-route-note" id="panel-route-note">
-        Auto 控制模型留空时默认走 <span class="cb-code">cursor/auto</span>（失败时用
-        <span class="cb-code">cursor/auto-smart</span> 重试）。这条控制链路只用于 Cursor 原生
-        Auto，反代出来的 <span class="cb-code">cursor/*</span> 模型照常由 Cursor 自己路由，不会回到本插件。
+        没有 Cursor 订阅也能使用：Magpie 模型会带本地路由凭据暴露给 Cursor，Auto 控制模型留空时默认走
+        Magpie 主模型。已登录 Cursor 账号不会被覆盖；<span class="cb-code">cursor/*</span> 模型仍按原样交给 Cursor。
       </p>
+
+      <label class="cb-route-note" style="display:flex;align-items:center;gap:8px;">
+        <input type="checkbox" id="panel-local-account-toggle" checked>
+        <span id="panel-local-account-label">无订阅本地账号模式（仅在 Cursor 未登录时写入本地账号）</span>
+      </label>
 
       <div class="cb-grid" id="panel-roles-grid"></div>
 

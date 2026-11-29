@@ -15,6 +15,8 @@
   const saveBtn = document.getElementById('panel-save-btn');
   const refreshBtn = document.getElementById('panel-refresh-btn');
   const addSubtypeBtn = document.getElementById('panel-add-subtype-btn');
+  const localAccountToggle = document.getElementById('panel-local-account-toggle');
+  const localAccountLabel = document.getElementById('panel-local-account-label');
 
   let currentLang = 'zh';
   let currentOptions = {};
@@ -66,8 +68,11 @@
       ? '在主模型之外，为 Auto 路由控制、子代理、Bugbot、SecurityBot、标题、摘要、记忆与提交分别指定模型。'
       : 'Set dedicated models for Auto routing, subagents, Bugbot, SecurityBot, titles, summaries, memory, and commits.';
     routeNoteEl.innerHTML = zh
-      ? 'Auto 控制模型留空时默认走 <span class="cb-code">cursor/auto</span>（失败时用 <span class="cb-code">cursor/auto-smart</span> 重试）。这条控制链路只用于 Cursor 原生 Auto，反代出来的 <span class="cb-code">cursor/*</span> 模型照常由 Cursor 自己路由，不会回到本插件。'
-      : 'An empty Auto router defaults to <span class="cb-code">cursor/auto</span> (retrying <span class="cb-code">cursor/auto-smart</span> on failure). It applies only to Cursor native Auto; proxied <span class="cb-code">cursor/*</span> models keep Cursor’s own routing and never loop back here.';
+      ? '没有 Cursor 订阅也能使用：Magpie 模型会带本地路由凭据暴露给 Cursor，Auto 控制模型留空时默认走 Magpie 主模型。已登录 Cursor 账号不会被覆盖；<span class="cb-code">cursor/*</span> 模型仍按原样交给 Cursor。'
+      : 'Works without a Cursor subscription: Magpie models expose a local routing credential, and an empty Auto router uses the Magpie main model. A signed-in Cursor account is never overwritten; <span class="cb-code">cursor/*</span> models remain Cursor-managed.';
+    localAccountLabel.textContent = zh
+      ? '无订阅本地账号模式（仅在 Cursor 未登录时写入本地账号）'
+      : 'Local account mode for no-subscription use (only seeds Cursor when signed out)';
     subtypesSummaryEl.textContent = zh
       ? '子代理细分类型覆盖 (explore / shell / generalPurpose / browser-use)'
       : 'Subagent type overrides (explore / shell / generalPurpose / browser-use)';
@@ -84,6 +89,9 @@
     statePillEl.textContent = `bridge: ${bridgeState}${portText}`;
     statePillEl.title = status.detail || '';
     const count = status.modelsCount ?? (Array.isArray(catalog?.models) ? catalog.models.length : 0);
+    if (localAccountToggle && !localAccountToggle.dataset.userEdited) {
+      localAccountToggle.checked = catalog?.localAccount !== false;
+    }
     countPillEl.textContent = `models: ${count}`;
     modelPillEl.textContent = `main: ${status.model || catalog?.defaultModel || '-'}`;
     const detail = status.detail || '';
@@ -221,6 +229,33 @@
 
   refreshBtn.addEventListener('click', () => {
     refreshCatalog({ announce: true });
+  });
+
+  localAccountToggle.addEventListener('change', async () => {
+    const zh = ui.isZh(currentLang);
+    localAccountToggle.dataset.userEdited = '1';
+    localAccountToggle.disabled = true;
+    try {
+      const response = await fetch('/api/local-account', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: localAccountToggle.checked }),
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(body?.error || `HTTP ${response.status}`);
+      setToast(
+        zh
+          ? '本地账号模式已更新；不会修改已有 Cursor 登录'
+          : 'Local account mode updated; existing Cursor sign-in is unchanged',
+        'ok'
+      );
+    } catch (error) {
+      localAccountToggle.checked = !localAccountToggle.checked;
+      setToast(`${zh ? '更新失败' : 'Update failed'}: ${error?.message || error}`, 'error');
+    } finally {
+      localAccountToggle.disabled = false;
+      delete localAccountToggle.dataset.userEdited;
+    }
   });
 
   magpie.onTheme(theme => {

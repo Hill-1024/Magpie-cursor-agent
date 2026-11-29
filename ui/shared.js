@@ -7,8 +7,8 @@
       aliases: ['autoRouter', 'autoRouterModel', 'auto', 'autoModel', 'router', 'routerModel'],
       zhLabel: 'Auto 路由控制模型 (Auto Router)',
       enLabel: 'Auto Mode Router',
-      zhDesc: '仅作用于 Cursor 原生 Auto 模式择优；留空默认用 cursor/auto（失败时用 cursor/auto-smart 重试）。',
-      enDesc: 'Applies only to Cursor native Auto; empty defaults to cursor/auto with cursor/auto-smart fallback.',
+      zhDesc: '仅作用于 Cursor 原生 Auto 模式择优；留空时优先使用 Magpie 主模型，无需 Cursor 订阅。',
+      enDesc: 'Applies only to Cursor native Auto; empty prefers the Magpie main model, with no Cursor subscription required.',
       core: true,
     },
     {
@@ -565,13 +565,13 @@
       const isAutoRouter = def.key === 'autoRouter';
       const emptyOptionLabel = isAutoRouter
         ? zh
-          ? '默认 (cursor/auto，失败时 cursor/auto-smart)'
-          : 'Default (cursor/auto, retry cursor/auto-smart)'
+          ? '默认 (Magpie 主模型)'
+          : 'Default (Magpie main model)'
         : '';
       const inputPlaceholder = isAutoRouter
         ? zh
-          ? '留空默认用 cursor/auto，失败时用 cursor/auto-smart'
-          : 'Empty = cursor/auto, retry cursor/auto-smart'
+          ? '留空默认使用 Magpie 主模型'
+          : 'Empty = Magpie main model'
         : zh
           ? '留空则沿用主模型（如 magpie/claude-haiku-5-5）'
           : 'Empty = inherit active model';
@@ -585,8 +585,8 @@
         customInput.className = 'cb-model-input';
         customInput.placeholder = isAutoRouter
           ? zh
-            ? '留空默认 cursor/auto，或手动输入模型 ID'
-            : 'Empty = cursor/auto, or custom model ID'
+            ? '留空默认 Magpie 主模型，或手动输入模型 ID'
+            : 'Empty = Magpie main model, or custom model ID'
           : zh
             ? '或手动输入模型 ID'
             : 'Or custom model ID';

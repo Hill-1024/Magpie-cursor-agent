@@ -232,7 +232,10 @@ test('bridge.js supervise starts engine, updates Cursor settings, and restores c
   assert.equal(updatedRoles?.bugbot, 'group/bugbot-live');
   assert.equal(updatedRoles?.subagent, 'group/sub-live');
 
-  bridgeProcess.kill('SIGTERM');
+  spawnSync(process.execPath, [path.join(sourceDir, 'bridge.js'), 'stop'], {
+    env: { ...process.env, CURSOR_BRIDGE_ROOT: tempRoot },
+    encoding: 'utf8',
+  });
   await new Promise(resolve => bridgeProcess.once('exit', resolve));
   assert.equal(fs.readFileSync(settingsFile, 'utf8'), originalSettings);
   const stoppedStatus = JSON.parse(fs.readFileSync(path.join(tempRoot, 'status.json'), 'utf8'));

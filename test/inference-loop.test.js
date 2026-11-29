@@ -240,7 +240,7 @@ test('Local-loop catalog hot-reloads via Statsig rev and hides removed models on
   const usable = decodeCursor('UsableModelsAddition', engine.buildUsableModelsResponse(false));
   assert.ok(usable.models.some(m => m.modelId === modelA.id));
   assert.ok(!usable.models.some(m => m.modelId === modelB.id));
-  assert.equal(usable.models[0].apiKeyCredentials, undefined);
+  assert.deepEqual(usable.models[0].apiKeyCredentials, { apiKey: 'cursor-magpie-local' });
 
   const nudge = decodeCursor('DefaultModelNudgeDataResponse', engine.buildDefaultModelNudgeResponse(false));
   assert.equal(nudge.shouldDefaultSwitchOnNewChat, true);

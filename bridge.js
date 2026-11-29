@@ -18,6 +18,11 @@ import { readMagpieWired, nextMagpieGate } from './lib/magpie.js';
 import { shouldRevive } from './lib/watch.js';
 import { isPortAvailable, listenWithFallback } from './lib/relay.js';
 import { clearPrivateInferenceConfig } from './lib/private-inference.js';
+import {
+  ensureLocalCursorAccount,
+  invalidateLocalAccountProbe,
+  readLocalAccountEnabled,
+} from './lib/local-account.js';
 
 const rawRelayPort = process.env.CURSOR_BRIDGE_RELAY_PORT;
 const parsedRelayPort = rawRelayPort !== undefined && rawRelayPort !== '' ? Number(rawRelayPort) : 52407;
@@ -85,6 +90,31 @@ async function runSupervise() {
   let lastExposedSignature = '';
   let catalogUpdatedAt = Date.now();
   clearPrivateInferenceConfig({ rootDir: root });
+  let localAccountState = { changed: false, reason: 'not-checked' };
+  let cleanupPromise = null;
+  let stopRequested = false;
+
+  const finishCleanup = () => {
+    if (!cleanupPromise) {
+      cleanupPromise = (async () => {
+        try {
+          await stopEngine();
+        } finally {
+          await closeRelay();
+          publishStatus('stopped', {}, { force: true });
+          releaseLock(lockDir, owner);
+        }
+      })();
+    }
+    return cleanupPromise;
+  };
+
+  const requestStop = () => {
+    ending = true;
+    if (stopRequested) return Promise.resolve();
+    stopRequested = true;
+    return finishCleanup().finally(() => process.exit(0));
+  };
 
   const pauseLimit = 30;
 
@@ -328,6 +358,32 @@ async function runSupervise() {
       ending = true;
     });
   }
+  const stopFile = stateFile('stop.request');
+  const requestStopFromFile = () => {
+    try {
+      fs.rmSync(stopFile, { force: true });
+    } catch {
+      // Ignore cleanup race.
+    }
+    requestStop().catch(() => process.exit(1));
+  };
+  const watchStop = () => {
+    try {
+      fs.watch(root, (eventName, filename) => {
+        if (String(filename) === 'stop.request' && fs.existsSync(stopFile)) {
+          requestStopFromFile();
+        }
+      });
+    } catch {
+      // Polling fallback below covers exotic filesystems.
+    }
+  };
+  watchStop();
+  const stopTimer = setInterval(() => {
+    if (!fs.existsSync(stopFile)) return;
+    requestStopFromFile();
+  }, 250);
+  stopTimer.unref?.();
 
   const panicRestore = () => {
     try {
@@ -339,7 +395,9 @@ async function runSupervise() {
       // Best-effort cleanup on abrupt exit.
     }
   };
-  process.on('exit', panicRestore);
+  process.on('exit', () => {
+    if (!cleanupPromise) panicRestore();
+  });
   process.on('uncaughtException', error => {
     panicRestore();
     publishStatus('error', { reason: error?.message || String(error) }, { force: true });
@@ -392,6 +450,11 @@ async function runSupervise() {
             publishStatus('paused', { reason: 'Cursor 代理设置被其他程序改动，正在重试接管…' });
           }
         } else {
+          localAccountState = ensureLocalCursorAccount({
+            enabled:
+              process.env.CURSOR_BRIDGE_LOCAL_ACCOUNT !== '0' &&
+              readLocalAccountEnabled({ rootDir: root }),
+          });
           const changed = raw !== lastConfigRaw;
           const mergedRoles = readCurrentRoles(config.roles || config);
           const rolesSignature = JSON.stringify(mergedRoles);
@@ -447,6 +510,7 @@ async function runSupervise() {
                 proxy: publicProxyUrl(),
                 backend: readyInfo.backend,
                 pid: engineChild.pid,
+                localAccount: localAccountState.reason,
               },
               { force: true }
             );
@@ -461,6 +525,7 @@ async function runSupervise() {
               proxy: publicProxyUrl(),
               backend: readyInfo.backend,
               pid: engineChild.pid,
+              localAccount: localAccountState.reason,
             });
           }
           try {
@@ -486,10 +551,13 @@ async function runSupervise() {
       if (!ending) await delay(600);
     }
   } finally {
-    await stopEngine();
-    await closeRelay();
-    publishStatus('stopped', {}, { force: true });
-    releaseLock(lockDir, owner);
+    await finishCleanup();
+    clearInterval(stopTimer);
+    try {
+      fs.rmSync(stopFile, { force: true });
+    } catch {
+      // Ignore absent stop marker.
+    }
   }
 }
 
@@ -560,10 +628,13 @@ if (command === 'status') {
 } else if (command === 'restore') {
   clearPrivateInferenceConfig({ rootDir: root });
   console.log(JSON.stringify({ preservedExternalChanges: restoreProxy(stateFile('settings-journal.json')) }));
+} else if (command === 'stop') {
+  atomicWrite(stateFile('stop.request'), new Date().toISOString(), { mode: 0o600 });
+  console.log('stop requested');
 } else if (command === 'supervise') {
   await runSupervise();
 } else if (command === 'watch') {
   await runWatch();
 } else {
-  throw new Error('usage: node bridge.js status|supervise|restore|watch');
+  throw new Error('usage: node bridge.js status|supervise|restore|stop|watch');
 }

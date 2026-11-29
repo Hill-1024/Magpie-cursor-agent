@@ -166,7 +166,7 @@ test('normalizeRoleConfig, parseModelRef, and resolveRoleModel handle aliases, s
   });
 });
 
-test('resolveAutoRouterConfig honors explicit cursor/auto and defaults to it with a catalogue retry', () => {
+test('resolveAutoRouterConfig uses Magpie main only without Cursor models and preserves explicit cursor/auto', () => {
   const modelsWithCursorAuto = [
     { id: 'anthropic/claude-sonnet', name: 'Sonnet', context: 200000 },
     { id: 'cursor/auto', name: 'Cursor Auto', context: 200000 },
@@ -183,6 +183,14 @@ test('resolveAutoRouterConfig honors explicit cursor/auto and defaults to it wit
     resolveAutoRouterConfig({
       model: 'anthropic/claude-sonnet',
       models: modelsWithCursorAuto,
+      roles: { autoRouter: 'cursor/auto[reasoning=low]' },
+    }),
+    { modelId: 'cursor/auto', effort: 'low', source: 'configured' }
+  );
+  assert.deepEqual(
+    resolveAutoRouterConfig({
+      model: 'anthropic/claude-sonnet',
+      models: modelsWithCursorAuto,
       roles: { autoRouter: '' },
     }),
     { modelId: 'cursor/auto', effort: null, source: 'default-cursor-auto' }
@@ -190,18 +198,10 @@ test('resolveAutoRouterConfig honors explicit cursor/auto and defaults to it wit
   assert.deepEqual(
     resolveAutoRouterConfig({
       model: 'anthropic/claude-sonnet',
-      models: [
-        { id: 'anthropic/claude-sonnet', name: 'Sonnet', context: 200000 },
-        { id: 'cursor/auto-smart', name: 'Auto · Cursor', context: 200000 },
-      ],
+      models: [{ id: 'anthropic/claude-sonnet', name: 'Sonnet', context: 200000 }],
       roles: { autoRouter: '' },
     }),
-    {
-      modelId: 'cursor/auto',
-      effort: null,
-      source: 'default-cursor-auto',
-      fallbackModelId: 'cursor/auto-smart',
-    }
+    { modelId: 'anthropic/claude-sonnet', effort: null, source: 'magpie-main' }
   );
   assert.deepEqual(
     resolveAutoRouterConfig({
@@ -214,13 +214,10 @@ test('resolveAutoRouterConfig honors explicit cursor/auto and defaults to it wit
   assert.deepEqual(
     resolveAutoRouterConfig({
       model: 'anthropic/claude-sonnet',
-      models: [
-        { id: 'anthropic/claude-sonnet', name: 'Sonnet', context: 200000 },
-        { id: 'cursor/grok-4.7', name: 'Grok 4.7 · Cursor', context: 200000 },
-      ],
+      models: [{ id: 'anthropic/claude-sonnet', name: 'Sonnet', context: 200000 }],
       roles: {},
     }),
-    { modelId: 'cursor/auto', effort: null, source: 'default-cursor-auto' }
+    { modelId: 'anthropic/claude-sonnet', effort: null, source: 'magpie-main' }
   );
   assert.deepEqual(
     resolveAutoRouterConfig({
@@ -228,7 +225,7 @@ test('resolveAutoRouterConfig honors explicit cursor/auto and defaults to it wit
       models: [{ id: 'anthropic/claude-sonnet', name: 'Sonnet', context: 200000 }],
       roles: {},
     }),
-    { modelId: '', effort: null, source: 'fallback-main' }
+    { modelId: 'anthropic/claude-sonnet', effort: null, source: 'magpie-main' }
   );
 });
 
