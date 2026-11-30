@@ -66,8 +66,8 @@
       ? '在主模型之外，为 Auto 路由控制、子代理、Bugbot、SecurityBot、标题、摘要、记忆与提交分别指定模型。'
       : 'Set dedicated models for Auto routing, subagents, Bugbot, SecurityBot, titles, summaries, memory, and commits.';
     routeNoteEl.innerHTML = zh
-      ? 'Auto 控制模型留空时默认走 <span class="cb-code">cursor/auto</span>（失败时用 <span class="cb-code">cursor/auto-smart</span> 重试）。这条控制链路只用于 Cursor 原生 Auto，反代出来的 <span class="cb-code">cursor/*</span> 模型照常由 Cursor 自己路由，不会回到本插件。'
-      : 'An empty Auto router defaults to <span class="cb-code">cursor/auto</span> (retrying <span class="cb-code">cursor/auto-smart</span> on failure). It applies only to Cursor native Auto; proxied <span class="cb-code">cursor/*</span> models keep Cursor’s own routing and never loop back here.';
+      ? 'Auto 控制模型留空时默认走 <span class="cb-code">cursor/auto</span>（失败时用 <span class="cb-code">cursor/auto-smart</span> 重试；无 <span class="cb-code">cursor/*</span> 模型时直接回退主模型）。无 Cursor 订阅也能导入并使用 Magpie 模型；已有 Cursor 登录或反代配置不会被覆盖，反代出来的 <span class="cb-code">cursor/*</span> 模型也照常独立路由。'
+      : 'An empty Auto router defaults to <span class="cb-code">cursor/auto</span> (retrying <span class="cb-code">cursor/auto-smart</span> on failure, or falling back to the main model when no <span class="cb-code">cursor/*</span> models exist). Magpie models work without a Cursor subscription; existing Cursor logins and reverse-proxy setups are never overwritten.';
     subtypesSummaryEl.textContent = zh
       ? '子代理细分类型覆盖 (explore / shell / generalPurpose / browser-use)'
       : 'Subagent type overrides (explore / shell / generalPurpose / browser-use)';

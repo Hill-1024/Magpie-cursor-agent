@@ -32,8 +32,8 @@
 
       <p class="cb-route-note" id="panel-route-note">
         Auto 控制模型留空时默认走 <span class="cb-code">cursor/auto</span>（失败时用
-        <span class="cb-code">cursor/auto-smart</span> 重试）。这条控制链路只用于 Cursor 原生
-        Auto，反代出来的 <span class="cb-code">cursor/*</span> 模型照常由 Cursor 自己路由，不会回到本插件。
+        <span class="cb-code">cursor/auto-smart</span> 重试；无 <span class="cb-code">cursor/*</span> 模型时直接回退主模型）。
+        无 Cursor 订阅也能导入并使用 Magpie 模型；已有 Cursor 登录或反代配置不会被覆盖，反代出来的 <span class="cb-code">cursor/*</span> 模型也照常独立路由。
       </p>
 
       <div class="cb-grid" id="panel-roles-grid"></div>

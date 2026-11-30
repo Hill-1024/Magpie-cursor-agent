@@ -18,6 +18,7 @@ import { readMagpieWired, nextMagpieGate } from './lib/magpie.js';
 import { shouldRevive } from './lib/watch.js';
 import { isPortAvailable, listenWithFallback } from './lib/relay.js';
 import { clearPrivateInferenceConfig } from './lib/private-inference.js';
+import { cursorStateDbPath, ensureLocalCursorAccount } from './lib/local-account.js';
 
 const rawRelayPort = process.env.CURSOR_BRIDGE_RELAY_PORT;
 const parsedRelayPort = rawRelayPort !== undefined && rawRelayPort !== '' ? Number(rawRelayPort) : 52407;
@@ -84,11 +85,90 @@ async function runSupervise() {
   let cursorRestarted = false;
   let lastExposedSignature = '';
   let catalogUpdatedAt = Date.now();
+  let localAccountState = { changed: false, reason: 'not-checked' };
+  let localAccountResolved = false;
+  let cleanupPromise = null;
+  let stopRequested = false;
+  let wakeWaiter = null;
   clearPrivateInferenceConfig({ rootDir: root });
+
+  const waitOrWake = ms =>
+    new Promise(resolve => {
+      const timer = setTimeout(() => {
+        if (wakeWaiter === wake) wakeWaiter = null;
+        resolve();
+      }, ms);
+      const wake = () => {
+        clearTimeout(timer);
+        if (wakeWaiter === wake) wakeWaiter = null;
+        resolve();
+      };
+      wakeWaiter = wake;
+    });
+
+  const triggerWake = () => {
+    if (wakeWaiter) wakeWaiter();
+  };
+
+  const stopFile = stateFile('stop.request');
+  try {
+    fs.rmSync(stopFile, { force: true });
+  } catch {
+    // Ignore absent stop marker at startup.
+  }
+  let stopWatcher = null;
+  let stopTimer = null;
+
+  const finishCleanup = () => {
+    if (!cleanupPromise) {
+      cleanupPromise = (async () => {
+        if (stopTimer) {
+          clearInterval(stopTimer);
+          stopTimer = null;
+        }
+        if (stopWatcher) {
+          try {
+            stopWatcher.close();
+          } catch {
+            // Ignore watcher close races.
+          }
+          stopWatcher = null;
+        }
+        try {
+          await stopEngine();
+        } finally {
+          await closeRelay();
+          publishStatus('stopped', {}, { force: true });
+          releaseLock(lockDir, owner);
+          try {
+            fs.rmSync(stopFile, { force: true });
+          } catch {
+            // Ignore absent stop marker.
+          }
+        }
+      })();
+    }
+    return cleanupPromise;
+  };
+
+  const requestStop = () => {
+    ending = true;
+    triggerWake();
+    if (stopRequested) return;
+    stopRequested = true;
+    const fallbackTimer = setTimeout(() => {
+      finishCleanup().finally(() => process.exit(0));
+    }, 1500);
+    fallbackTimer.unref?.();
+  };
 
   const pauseLimit = 30;
 
   const defaultRoot = path.join(os.homedir(), '.config', 'magpie-cursor-bridge');
+  const stateDbOverride = process.env.CURSOR_BRIDGE_STATE_DB || '';
+  const allowLocalAccountSeed =
+    process.env.CURSOR_BRIDGE_LOCAL_ACCOUNT !== '0' &&
+    (Boolean(stateDbOverride) || path.resolve(root) === path.resolve(defaultRoot));
   const allowPluginsJson =
     Boolean(process.env.CURSOR_BRIDGE_PLUGINS_JSON) ||
     path.resolve(root) === path.resolve(defaultRoot);
@@ -326,8 +406,33 @@ async function runSupervise() {
   for (const signal of signals) {
     process.on(signal, () => {
       ending = true;
+      triggerWake();
     });
   }
+
+  const requestStopFromFile = () => {
+    try {
+      fs.rmSync(stopFile, { force: true });
+    } catch {
+      // Ignore cleanup race.
+    }
+    requestStop();
+  };
+  try {
+    stopWatcher = fs.watch(root, (eventName, filename) => {
+      if (String(filename) === 'stop.request' && fs.existsSync(stopFile)) {
+        requestStopFromFile();
+      }
+    });
+    stopWatcher.unref?.();
+  } catch {
+    // Polling fallback below covers filesystems without fs.watch.
+  }
+  stopTimer = setInterval(() => {
+    if (!fs.existsSync(stopFile)) return;
+    requestStopFromFile();
+  }, 250);
+  stopTimer.unref?.();
 
   const panicRestore = () => {
     try {
@@ -339,7 +444,9 @@ async function runSupervise() {
       // Best-effort cleanup on abrupt exit.
     }
   };
-  process.on('exit', panicRestore);
+  process.on('exit', () => {
+    if (!cleanupPromise) panicRestore();
+  });
   process.on('uncaughtException', error => {
     panicRestore();
     publishStatus('error', { reason: error?.message || String(error) }, { force: true });
@@ -362,7 +469,7 @@ async function runSupervise() {
           paused = false;
           lastConfigRaw = '';
           lastModelCount = 0;
-          if (!ending) await delay(600);
+          if (!ending) await waitOrWake(600);
           continue;
         }
 
@@ -392,6 +499,15 @@ async function runSupervise() {
             publishStatus('paused', { reason: 'Cursor 代理设置被其他程序改动，正在重试接管…' });
           }
         } else {
+          if (!localAccountResolved) {
+            localAccountState = ensureLocalCursorAccount({
+              stateDbPath: stateDbOverride || cursorStateDbPath(),
+              enabled: allowLocalAccountSeed,
+            });
+            if (localAccountState.reason !== 'missing-state-db') {
+              localAccountResolved = true;
+            }
+          }
           const changed = raw !== lastConfigRaw;
           const mergedRoles = readCurrentRoles(config.roles || config);
           const rolesSignature = JSON.stringify(mergedRoles);
@@ -400,11 +516,13 @@ async function runSupervise() {
             !engineChild || engineChild.exitCode !== null || engineChild.signalCode !== null;
           if (changed || rolesChanged || Date.now() >= nextRefreshAt || childDead) {
             const knownBefore = readKnownModels(root);
+            const gatewaySeed =
+              !changed && lastEffective ? { ...config, models: lastEffective.models } : config;
             let refreshed;
             try {
-              refreshed = await fetchGatewayModels(config, { knownModels: knownBefore });
+              refreshed = await fetchGatewayModels(gatewaySeed, { knownModels: knownBefore });
             } catch {
-              refreshed = !changed && lastEffective ? lastEffective : config;
+              refreshed = gatewaySeed;
             }
             const { hiddenModels } = syncKnownModels(
               root,
@@ -427,6 +545,7 @@ async function runSupervise() {
             };
             lastEffective = effective;
             nextRefreshAt = Date.now() + 3000;
+            if (ending) break;
             if (childDead) {
               await stopEngine();
               await startEngine(effective);
@@ -447,6 +566,7 @@ async function runSupervise() {
                 proxy: publicProxyUrl(),
                 backend: readyInfo.backend,
                 pid: engineChild.pid,
+                localAccount: localAccountState.reason,
               },
               { force: true }
             );
@@ -461,8 +581,10 @@ async function runSupervise() {
               proxy: publicProxyUrl(),
               backend: readyInfo.backend,
               pid: engineChild.pid,
+              localAccount: localAccountState.reason,
             });
           }
+          if (ending) break;
           try {
             ensureCursorReadsNewProxy(
               applyProxy(settingsPath, stateFile('settings-journal.json'), publicProxyUrl())
@@ -483,13 +605,10 @@ async function runSupervise() {
         publishStatus('error', { reason: error.message }, { force: true });
       }
 
-      if (!ending) await delay(600);
+      if (!ending) await waitOrWake(600);
     }
   } finally {
-    await stopEngine();
-    await closeRelay();
-    publishStatus('stopped', {}, { force: true });
-    releaseLock(lockDir, owner);
+    await finishCleanup();
   }
 }
 
@@ -560,10 +679,13 @@ if (command === 'status') {
 } else if (command === 'restore') {
   clearPrivateInferenceConfig({ rootDir: root });
   console.log(JSON.stringify({ preservedExternalChanges: restoreProxy(stateFile('settings-journal.json')) }));
+} else if (command === 'stop') {
+  atomicWrite(stateFile('stop.request'), new Date().toISOString(), { mode: 0o600 });
+  console.log('stop requested');
 } else if (command === 'supervise') {
   await runSupervise();
 } else if (command === 'watch') {
   await runWatch();
 } else {
-  throw new Error('usage: node bridge.js status|supervise|restore|watch');
+  throw new Error('usage: node bridge.js status|supervise|restore|stop|watch');
 }

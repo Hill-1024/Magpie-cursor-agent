@@ -16,6 +16,9 @@ import {
 } from '../lib/cursor-schemas.js';
 import { isCursorHost, startMitmProxy } from '../lib/mitm-proxy.js';
 import { streamOpenAiChat } from '../lib/openai-stream.js';
+import { localAccountToken } from '../lib/local-account.js';
+import { buildGetTeamsData } from '../lib/private-inference.js';
+import { encodeVarint } from '../lib/proto-wire.js';
 import { generateLocalCa } from '../lib/x509.js';
 
 function openConnectTunnel(proxyPort, authority) {
@@ -301,6 +304,28 @@ test('MITM proxy blocks analytics, telemetry, Statsig, and local-token auth loca
   assert.equal(localAuthResp.status, 200);
   assert.equal(localAuthResp.body.length, 0);
 
+  const localStripeResp = await h1PostOverProxy(
+    proxy.port,
+    ca.certPem,
+    '/auth/full_stripe_profile',
+    Buffer.alloc(0),
+    'application/json',
+    { Authorization: `Bearer ${localAccountToken()}` }
+  );
+  assert.equal(localStripeResp.status, 200);
+  assert.equal(JSON.parse(localStripeResp.body.toString('utf8')).membershipType, 'pro');
+
+  const localTeamsResp = await h1PostOverProxy(
+    proxy.port,
+    ca.certPem,
+    '/aiserver.v1.DashboardService/GetTeams',
+    Buffer.alloc(0),
+    'application/proto',
+    { Authorization: `Bearer ${localAccountToken()}` }
+  );
+  assert.equal(localTeamsResp.status, 200);
+  assert.equal(localTeamsResp.body.length, 0);
+
   const exchangeResp = await h1PostOverProxy(
     proxy.port,
     ca.certPem,
@@ -563,4 +588,133 @@ test('MITM proxy rejects unsupported Content-Encoding and streamOpenAiChat prese
     cacheReadTokens: null,
     reasoningTokens: null,
   });
+});
+
+test('MITM proxy passes real and reverse-proxy sessions through untouched while unlocking free stripe profile and disabling PI', async testCtx => {
+  const ca = generateLocalCa();
+  const upstreamCalls = [];
+  let stripeMode = 'free';
+  let teamsMode = 'pi-enabled';
+
+  const upstreamServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      upstreamCalls.push({
+        method: req.method,
+        url: req.url,
+        auth: req.headers.authorization || '',
+      });
+      if (req.url === '/auth/full_stripe_profile') {
+        if (stripeMode === 'unauthorized') {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'expired' }));
+          return;
+        }
+        if (stripeMode === 'pro') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ membershipType: 'pro_plus', subscriptionStatus: 'active', keepField: 42 }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ membershipType: 'free', individualMembershipType: 'free', subscriptionStatus: 'inactive' }));
+        return;
+      }
+      if (req.url === '/aiserver.v1.DashboardService/GetTeams') {
+        const baseTeam = encodeCursor('GetTeamsResponse', buildGetTeamsData({ enabled: teamsMode === 'pi-enabled', teamId: 777, teamName: 'RealTeam' }));
+        if (teamsMode === 'pi-enabled') {
+          // Append an unknown field #52 (varint=1) inside the Team submessage to verify lossless wire patching
+          const decoded = decodeCursor('GetTeamsResponse', baseTeam);
+          const unknownField = Buffer.concat([encodeVarint((52 << 3) | 0), encodeVarint(1)]);
+          const teamProto = encodeCursor('Team', decoded.teams[0]);
+          const patchedTeam = Buffer.concat([teamProto, unknownField]);
+          const wrapped = Buffer.concat([encodeVarint((1 << 3) | 2), encodeVarint(patchedTeam.length), patchedTeam]);
+          res.writeHead(200, { 'content-type': 'application/proto' });
+          res.end(wrapped);
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/proto' });
+        res.end(baseTeam);
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, path: req.url }));
+    });
+  });
+  await new Promise(resolve => upstreamServer.listen(0, '127.0.0.1', resolve));
+  testCtx.after(() => upstreamServer.close());
+
+  const engine = new CursorBridgeEngine({
+    enabled: true,
+    gateway: 'http://127.0.0.1:49999/v1',
+    key: 'secret-key',
+    model: 'group/auto',
+    models: [{ id: 'group/auto', name: 'Auto', context: 200000 }],
+  });
+  const proxy = await startMitmProxy({
+    engine,
+    caCertPem: ca.certPem,
+    caKeyPem: ca.keyPem,
+    allowAuthPassthrough: true,
+    authUpstreamBaseUrl: `http://127.0.0.1:${upstreamServer.address().port}`,
+  });
+  testCtx.after(() => proxy.close());
+
+  const proxyAuth = { Authorization: 'Bearer sk-custom-reverse-proxy-token' };
+
+  // Free account stripe profile is unlocked to pro so Model Picker is not locked
+  const freeResp = await h1PostOverProxy(proxy.port, ca.certPem, '/auth/full_stripe_profile', Buffer.alloc(0), 'application/json', proxyAuth);
+  assert.equal(freeResp.status, 200);
+  const freeJson = JSON.parse(freeResp.body.toString('utf8'));
+  assert.equal(freeJson.membershipType, 'pro');
+  assert.equal(freeJson.individualMembershipType, 'pro');
+
+  // Already paid stripe profile passes through untouched
+  stripeMode = 'pro';
+  const proResp = await h1PostOverProxy(proxy.port, ca.certPem, '/auth/full_stripe_profile', Buffer.alloc(0), 'application/json', proxyAuth);
+  assert.equal(proResp.status, 200);
+  assert.deepEqual(JSON.parse(proResp.body.toString('utf8')), {
+    membershipType: 'pro_plus',
+    subscriptionStatus: 'active',
+    keepField: 42,
+  });
+
+  // 401 passes through so Cursor token refresh still triggers
+  stripeMode = 'unauthorized';
+  const unauthResp = await h1PostOverProxy(proxy.port, ca.certPem, '/auth/full_stripe_profile', Buffer.alloc(0), 'application/json', proxyAuth);
+  assert.equal(unauthResp.status, 401);
+
+  // Opaque reverse-proxy DashboardService/GetMe & AuthService/GetEmail pass through untouched
+  const meResp = await h1PostOverProxy(proxy.port, ca.certPem, '/aiserver.v1.DashboardService/GetMe', Buffer.from('{}'), 'application/json', proxyAuth);
+  assert.equal(meResp.status, 200);
+  assert.equal(JSON.parse(meResp.body.toString('utf8')).path, '/aiserver.v1.DashboardService/GetMe');
+
+  const emailResp = await h1PostOverProxy(proxy.port, ca.certPem, '/aiserver.v1.AuthService/GetEmail', Buffer.from('{}'), 'application/json', proxyAuth);
+  assert.equal(emailResp.status, 200);
+  assert.equal(JSON.parse(emailResp.body.toString('utf8')).path, '/aiserver.v1.AuthService/GetEmail');
+
+  // GetTeams forwards upstream, strips PI enablement 1 -> 2 while keeping team ID/name & unknown fields
+  const teamsResp = await h1PostOverProxy(proxy.port, ca.certPem, '/aiserver.v1.DashboardService/GetTeams', Buffer.alloc(0), 'application/proto', proxyAuth);
+  assert.equal(teamsResp.status, 200);
+  const decodedTeams = decodeCursor('GetTeamsResponse', teamsResp.body);
+  assert.equal(decodedTeams.teams[0].id, 777);
+  assert.equal(decodedTeams.teams[0].name, 'RealTeam');
+  assert.equal(decodedTeams.teams[0].privateInferenceEnablement, 2);
+  assert.equal(decodedTeams.teams[0].privateInferenceAvailable, false);
+  // Unknown field #52 tag (52 << 3 = 416 -> varint [0xa0, 0x03, 0x01]) is preserved inside Team bytes
+  assert.ok(teamsResp.body.includes(Buffer.from([0xa0, 0x03, 0x01])));
+
+  // Synthetic local bridge auth NEVER hits upstream
+  const countBeforeLocal = upstreamCalls.length;
+  const localTeams = await h1PostOverProxy(
+    proxy.port,
+    ca.certPem,
+    '/aiserver.v1.DashboardService/GetTeams',
+    Buffer.alloc(0),
+    'application/proto',
+    { Authorization: `Bearer ${localAccountToken()}` }
+  );
+  assert.equal(localTeams.status, 200);
+  assert.equal(localTeams.body.length, 0);
+  assert.equal(upstreamCalls.length, countBeforeLocal);
 });

@@ -429,3 +429,26 @@ test('normalizeRoleConfig and resolveRoleModel support autoReview aliases and fa
     role: 'default',
   });
 });
+
+test('fetchGatewayModels preserves last known catalogue when local gateway is restarting', async testCtx => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(503, { 'content-type': 'application/json' });
+    res.end('restarting');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  testCtx.after(() => server.close());
+
+  const priorConfig = {
+    enabled: true,
+    gateway: `http://127.0.0.1:${server.address().port}/v1`,
+    key: 'test-key',
+    model: 'provider/model-b',
+    models: [
+      { id: 'provider/model-a', name: 'Model A', context: 128000, efforts: ['high'], fast: false },
+      { id: 'provider/model-b', name: 'Model B', context: 200000, efforts: ['low', 'high'], fast: true },
+    ],
+  };
+  const preserved = await fetchGatewayModels(priorConfig);
+  assert.deepEqual(preserved.models.map(entry => entry.id), ['provider/model-a', 'provider/model-b']);
+  assert.equal(preserved.model, 'provider/model-b');
+});

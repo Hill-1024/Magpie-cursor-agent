@@ -239,6 +239,65 @@ test('bridge.js supervise starts engine, updates Cursor settings, and restores c
   assert.equal(stoppedStatus.state, 'stopped');
 });
 
+test('bridge.js stop gracefully terminates supervisor and restores Cursor settings', async testCtx => {
+  const tempRoot = makeTemp(testCtx);
+  const settingsFile = path.join(tempRoot, 'settings.json');
+  const originalSettings = '{\n  "editor.fontSize": 14\n}\n';
+  fs.writeFileSync(settingsFile, originalSettings);
+  fs.writeFileSync(
+    path.join(tempRoot, 'connection.json'),
+    JSON.stringify({
+      enabled: true,
+      gateway: 'http://127.0.0.1:49999/v1',
+      key: 'test-key',
+      model: 'group/auto',
+      models: [{ id: 'group/auto', name: 'Auto', context: 200000 }],
+    })
+  );
+
+  const bridgeProcess = spawn(process.execPath, [path.join(sourceDir, 'bridge.js'), 'supervise'], {
+    env: {
+      ...process.env,
+      CURSOR_BRIDGE_ROOT: tempRoot,
+      CURSOR_BRIDGE_SETTINGS: settingsFile,
+      CURSOR_BRIDGE_RELAY_PORT: '0',
+      CURSOR_BRIDGE_NO_WATCHDOG: '1',
+      CURSOR_BRIDGE_ALLOW_UNTRUSTED_CA: '1',
+      CURSOR_BRIDGE_STRICT_OFFLINE: '1',
+    },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  testCtx.after(() => {
+    if (bridgeProcess.exitCode === null) bridgeProcess.kill('SIGKILL');
+  });
+
+  let connected = false;
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(tempRoot, 'status.json'), 'utf8'));
+      if (parsed.state === 'connected') {
+        connected = true;
+        break;
+      }
+    } catch {
+      // Wait for status.json creation.
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  assert.equal(connected, true);
+  assert.notEqual(fs.readFileSync(settingsFile, 'utf8'), originalSettings);
+
+  const stopRes = spawnSync(process.execPath, [path.join(sourceDir, 'bridge.js'), 'stop'], {
+    env: { ...process.env, CURSOR_BRIDGE_ROOT: tempRoot },
+    encoding: 'utf8',
+  });
+  assert.equal(stopRes.status, 0);
+  await new Promise(resolve => bridgeProcess.once('exit', resolve));
+  assert.equal(fs.readFileSync(settingsFile, 'utf8'), originalSettings);
+  const stoppedStatus = JSON.parse(fs.readFileSync(path.join(tempRoot, 'status.json'), 'utf8'));
+  assert.equal(stoppedStatus.state, 'stopped');
+});
+
 test('service.js config service hides gateway secrets, validates loopback headers, and persists roles.json', async testCtx => {
   const rootDir = makeTemp(testCtx);
   fs.writeFileSync(

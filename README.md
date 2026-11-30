@@ -34,7 +34,8 @@
 | 维度 | 说明 |
 | :--- | :--- |
 | **原生 Agent 接入** | 直接接入 Cursor 原生 Agent（保留其本地上下文、工具执行、MCP 与沙箱机制），仅在请求层进行协议转换与模型路由转发。 |
-| **目录与能力透传** | 实时拉取 Magpie 模型目录并热更新至 Cursor，按模型真实能力暴露上下文窗口、`efforts` 推理强度以及 `Fast` / `Ultrafast` 等多档 `serviceTiers` 加速等级。 |
+| **无订阅可用 · 反代隔离** | 无需 Cursor 付费订阅即可导入并运行 Magpie 模型：仅在 Cursor 完全未登录时写入最小本地会话令牌，绝不覆盖已有登录或 Cursor 反代会话，并将非桥接的账号/用量请求原样放行。 |
+| **目录与能力透传** | 实时拉取 Magpie 模型目录并热更新至 Cursor，按模型真实能力暴露上下文窗口、`efforts` 推理强度以及 `Fast` / `Ultrafast` 等多档 `serviceTiers` 加速等级；网关短暂重启时保留最近目录。 |
 | **分角色模型路由** | 在 Magpie 侧栏 **「Cursor 角色模型」** 页统一配置主对话之外的 9 类专用职责（含 Auto-review 权限审查与 `explore` / `shell` / `generalPurpose` / `browser-use` 子代理细分），保存后约 1 秒热生效。 |
 | **零依赖洁净实现** | 纯 ESM JavaScript 编写，无 `node_modules`、无预编译可执行文件；内置 JSONC 编辑器、ASN.1 DER X.509 证书签发器与 Protobuf Wire 编解码器。 |
 | **可信透明与隔离** | 全量核心文件由 `integrity.json` 做 SHA-256 校验；对话与上下文 Blob 仅驻留内存不落盘；仅本地 TLS 桥接 `*.cursor.sh`，其余域名原生 TCP 透传。 |
@@ -100,6 +101,7 @@ setup.cmd
 安装完成后：
 1. 打开 **Magpie → Agents**，开启 **Cursor · Magpie Bridge** 并选择主模型与推理强度。
 2. 无需重启 Cursor，即可在 Cursor 中直接看到 Magpie 同步的模型列表。
+3. 没有 Cursor 订阅时也能直接使用（若此前从未登录 Cursor，首次启用后重载或重启一次 Cursor 让其读取本地会话即可）；已有 Cursor 登录或反代配置不会被覆盖。
 
 ---
 
@@ -135,6 +137,7 @@ setup.cmd
 - **无落盘会话存储**：不创建本地 SQLite 数据库持久化用户提示词、响应或密钥；会话上下文与 Blob 仅驻留内存。
 - **严格回环与最小拦截**：
   - 仅对 `*.cursor.sh` 执行本地 TLS 协议桥接，非 Cursor 域名通过原生 TCP 透传；
+  - 已有 Cursor 登录或反代会话的账号/团队/认证请求保持透传，不强加假企业团队；模型目录也不附加 BYOK 凭据，保持 Cursor 原生 `agent_host_local_loop` 路由；
   - 遥测与部分账号/配置探针在本地隔离应答，减少不必要的外部上报；
   - Magpie 网关地址与诊断配置服务均强制校验为本机回环 HTTP（`127.0.0.1` / `localhost` / `::1`）。
 
