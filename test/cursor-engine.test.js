@@ -4,6 +4,9 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import tls from 'node:tls';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { CursorBridgeEngine } from '../lib/cursor-engine.js';
 import { isCursorNativeAuto, parseRoutedModelReply } from '../lib/cursor-engine.js';
 import {
@@ -1260,6 +1263,156 @@ test('hydrateMessages strips skill bodies, filters rule types, deduplicates MCP 
 
   const toolNames = capturedPayloads[0].tools.map(item => item.function.name);
   assert.equal(toolNames.filter(name => name === 'mcp_demo_lookup').length, 1);
+});
+
+test('legacy RunSSE forwards Cursor selectedImages and selectedDocuments to the gateway', async testCtx => {
+  const captured = [];
+  const { ca, mockGateway, proxy } = await startRunSseProxy({
+    onGatewayRequest: (req, res) => {
+      const chunks = [];
+      req.on('data', chunk => chunks.push(chunk));
+      req.on('end', () => {
+        captured.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write('data: {"choices":[{"delta":{"content":"ATTACH_OK"}}]}\n\n');
+        res.write('data: {"choices":[{"finish_reason":"stop"}]}\n\n');
+        res.end('data: [DONE]\n\n');
+      });
+    },
+  });
+  testCtx.after(() => proxy.close());
+  testCtx.after(() => mockGateway.close());
+
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64'
+  );
+  const pdfBytes = Buffer.from('%PDF-1.4\n%not-readable-as-text\n', 'utf8');
+  const readmeBytes = Buffer.from('ATTACHED_DOCUMENT_BODY', 'utf8');
+  const requestId = 'req-legacy-attachments';
+  const runDone = streamRunSse({
+    proxyPort: proxy.port,
+    caCertPem: ca.certPem,
+    requestId,
+    onFrame: async () => {},
+  });
+
+  await bidiAppend(proxy.port, ca.certPem, requestId, 0, {
+    runRequest: {
+      conversationId: 'conv-legacy-attachments',
+      runId: requestId,
+      action: {
+        userMessageAction: {
+          userMessage: {
+            text: 'describe the attachment',
+            messageId: 'u-attach',
+            mode: 1,
+            selectedContext: {
+              selectedImages: [
+                {
+                  uuid: 'image-1',
+                  mimeType: 'image/png',
+                  blobIdWithData: { blobId: Buffer.from('blob-img', 'utf8'), data: pngBytes },
+                },
+              ],
+              selectedDocuments: [
+                {
+                  uuid: 'doc-1',
+                  filename: 'notes.md',
+                  mimeType: 'text/markdown',
+                  blobIdWithData: { blobId: Buffer.from('blob-doc', 'utf8'), data: readmeBytes },
+                },
+                {
+                  uuid: 'doc-2',
+                  filename: 'paper.pdf',
+                  mimeType: 'application/pdf',
+                  path: '/tmp/ws/paper.pdf',
+                },
+              ],
+            },
+          },
+          requestContext: { env: { workspacePaths: ['/tmp/ws'] } },
+        },
+      },
+    },
+  });
+
+  assert.deepEqual(await runDone, {});
+  assert.equal(captured.length, 1);
+  const userMsg = captured[0].messages.find(item => item.role === 'user');
+  assert.ok(Array.isArray(userMsg.content), 'attachment turn must use multimodal content parts');
+  const imagePart = userMsg.content.find(part => part.type === 'image_url');
+  assert.ok(imagePart, 'selectedImages must reach the gateway as image_url');
+  assert.match(imagePart.image_url.url, /^data:image\/png;base64,/);
+  const text = userMsg.content
+    .filter(part => part.type === 'text')
+    .map(part => part.text)
+    .join('\n');
+  assert.ok(text.includes('describe the attachment'));
+  assert.ok(text.includes('notes.md'), 'text documents must be inlined by filename');
+  assert.ok(text.includes('ATTACHED_DOCUMENT_BODY'));
+  assert.ok(text.includes('/tmp/ws/paper.pdf'), 'PDFs must fall back to a readable path');
+});
+
+test('legacy RunSSE reads a document that Cursor sends as a local path only', async testCtx => {
+  const captured = [];
+  const { ca, mockGateway, proxy } = await startRunSseProxy({
+    onGatewayRequest: (req, res) => {
+      const chunks = [];
+      req.on('data', chunk => chunks.push(chunk));
+      req.on('end', () => {
+        captured.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write('data: {"choices":[{"delta":{"content":"PATH_OK"}}]}\n\n');
+        res.write('data: {"choices":[{"finish_reason":"stop"}]}\n\n');
+        res.end('data: [DONE]\n\n');
+      });
+    },
+  });
+  testCtx.after(() => proxy.close());
+  testCtx.after(() => mockGateway.close());
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'magpie-attach-'));
+  const docPath = path.join(dir, 'spec.md');
+  fs.writeFileSync(docPath, 'PATH_ONLY_DOCUMENT_BODY', 'utf8');
+  testCtx.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const requestId = 'req-legacy-path-attachment';
+  const runDone = streamRunSse({
+    proxyPort: proxy.port,
+    caCertPem: ca.certPem,
+    requestId,
+    onFrame: async () => {},
+  });
+
+  await bidiAppend(proxy.port, ca.certPem, requestId, 0, {
+    runRequest: {
+      conversationId: 'conv-legacy-path-attachment',
+      runId: requestId,
+      action: {
+        userMessageAction: {
+          userMessage: {
+            text: 'read the spec',
+            messageId: 'u-path',
+            mode: 1,
+            selectedContext: {
+              selectedDocuments: [
+                { uuid: 'doc-path', filename: 'spec.md', mimeType: 'text/markdown', path: docPath },
+              ],
+            },
+          },
+          requestContext: { env: { workspacePaths: [dir] } },
+        },
+      },
+    },
+  });
+
+  assert.deepEqual(await runDone, {});
+  const userMsg = captured[0].messages.find(item => item.role === 'user');
+  const text = Array.isArray(userMsg.content)
+    ? userMsg.content.filter(part => part.type === 'text').map(part => part.text).join('\n')
+    : userMsg.content;
+  assert.ok(text.includes('PATH_ONLY_DOCUMENT_BODY'), 'path-only attachments must be read from disk');
 });
 
 test('progressive MCP disclosure uses GetMcpTools + CallMcpTool and trims plugin/nested rules, cloud dupes, and long history', async testCtx => {

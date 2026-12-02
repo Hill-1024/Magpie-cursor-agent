@@ -17,6 +17,7 @@ import {
   label,
   paths,
   runCommand,
+  shouldRemoveRegisteredCopy,
   stage,
   stopJob,
   verifyPackage,
@@ -157,7 +158,10 @@ async function main() {
       const registered = isRegisteredInMagpie(sourceDir, manifest.name, targetPaths.home);
       let pluginReady = registered;
       if (registered) {
-        if (magpieBinary && fs.existsSync(path.join(targetPaths.target, 'package.json'))) {
+        // Magpie refuses a second entry whose agent id collides with an already loaded one.
+        // Only drop a stale copy that is actually registered under this exact path; `plugin rm`
+        // matches by name and would otherwise remove the checkout the user installed from.
+        if (magpieBinary && !shouldRemoveRegisteredCopy(targetPaths.target, manifest.name, targetPaths.home)) {
           runCommand(magpieBinary, ['plugin', 'rm', targetPaths.target], {
             optional: true,
             env: noAutostartEnv,

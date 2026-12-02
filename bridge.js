@@ -38,6 +38,29 @@ const engineScript = path.join(packageDir, 'engine.js');
 const stateFile = name => path.join(root, name);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+/**
+ * Fingerprint the running release directory. `setup.command` stages each update into a
+ * new release dir, but the supervisor's engine child keeps running the old code unless
+ * it exits. Comparing this on every tick lets an upgrade restart the engine itself.
+ */
+function packageFingerprint() {
+  try {
+    let newest = 0;
+    let newestName = '';
+    for (const entry of fs.readdirSync(packageDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/\.(?:js|json)$/.test(entry.name)) continue;
+      const stat = fs.statSync(path.join(packageDir, entry.name));
+      if (stat.mtimeMs > newest) {
+        newest = stat.mtimeMs;
+        newestName = entry.name;
+      }
+    }
+    return `${path.basename(packageDir)}:${newestName}:${Math.floor(newest)}`;
+  } catch {
+    return '';
+  }
+}
+
 let lastStatusSignature = '';
 let lastStatusWriteAt = 0;
 
@@ -85,6 +108,7 @@ async function runSupervise() {
   let cursorRestarted = false;
   let lastExposedSignature = '';
   let catalogUpdatedAt = Date.now();
+  let packageStamp = packageFingerprint();
   let localAccountState = { changed: false, reason: 'not-checked' };
   let localAccountResolved = false;
   let cleanupPromise = null;
@@ -514,7 +538,12 @@ async function runSupervise() {
           const rolesChanged = rolesSignature !== lastRolesSignature;
           const childDead =
             !engineChild || engineChild.exitCode !== null || engineChild.signalCode !== null;
-          if (changed || rolesChanged || Date.now() >= nextRefreshAt || childDead) {
+          const stampNow = packageFingerprint();
+          const packageChanged = stampNow !== '' && stampNow !== packageStamp;
+          if (packageChanged) {
+            packageStamp = stampNow;
+          }
+          if (changed || rolesChanged || Date.now() >= nextRefreshAt || childDead || packageChanged) {
             const knownBefore = readKnownModels(root);
             const gatewaySeed =
               !changed && lastEffective ? { ...config, models: lastEffective.models } : config;
@@ -546,7 +575,7 @@ async function runSupervise() {
             lastEffective = effective;
             nextRefreshAt = Date.now() + 3000;
             if (ending) break;
-            if (childDead) {
+            if (childDead || packageChanged) {
               await stopEngine();
               await startEngine(effective);
             } else {

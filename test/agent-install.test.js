@@ -13,6 +13,7 @@ import {
   copyPayload,
   findMagpieBinary,
   isRegisteredInMagpie,
+  shouldRemoveRegisteredCopy,
   label,
   paths,
   plistText,
@@ -237,6 +238,88 @@ test('bridge.js supervise starts engine, updates Cursor settings, and restores c
   assert.equal(fs.readFileSync(settingsFile, 'utf8'), originalSettings);
   const stoppedStatus = JSON.parse(fs.readFileSync(path.join(tempRoot, 'status.json'), 'utf8'));
   assert.equal(stoppedStatus.state, 'stopped');
+});
+
+test('bridge.js restarts its engine when the release directory changes', async testCtx => {
+  const releaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'magpie-release-'));
+  testCtx.after(() => fs.rmSync(releaseDir, { recursive: true, force: true }));
+  copyPayload(sourceDir, releaseDir);
+
+  const tempRoot = makeTemp(testCtx);
+  const settingsFile = path.join(tempRoot, 'settings.json');
+  fs.writeFileSync(settingsFile, '{}');
+  const mockGateway = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ id: 'group/auto', name: 'Auto', context_window: 200000 }] }));
+  });
+  await new Promise(resolve => mockGateway.listen(0, '127.0.0.1', resolve));
+  testCtx.after(() => mockGateway.close());
+  fs.writeFileSync(
+    path.join(tempRoot, 'connection.json'),
+    JSON.stringify({
+      enabled: true,
+      gateway: `http://127.0.0.1:${mockGateway.address().port}/v1`,
+      key: 'test-key',
+      model: 'group/auto',
+      models: [{ id: 'group/auto', name: 'Auto', context: 200000 }],
+    })
+  );
+
+  const bridgeProcess = spawn(process.execPath, [path.join(releaseDir, 'bridge.js'), 'supervise'], {
+    env: {
+      ...process.env,
+      CURSOR_BRIDGE_ROOT: tempRoot,
+      CURSOR_BRIDGE_SETTINGS: settingsFile,
+      CURSOR_BRIDGE_RELAY_PORT: '0',
+      CURSOR_BRIDGE_NO_WATCHDOG: '1',
+      CURSOR_BRIDGE_ALLOW_UNTRUSTED_CA: '1',
+      CURSOR_BRIDGE_STRICT_OFFLINE: '1',
+    },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let stderrText = '';
+  bridgeProcess.stderr.on('data', d => {
+    stderrText += d.toString('utf8');
+  });
+  testCtx.after(() => {
+    if (bridgeProcess.exitCode === null) bridgeProcess.kill('SIGKILL');
+  });
+
+  const readStatus = () => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(tempRoot, 'status.json'), 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+  let connected = null;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    connected = readStatus();
+    if (connected?.state === 'connected') break;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  assert.ok(connected && connected.state === 'connected', `supervisor did not connect; stderr=${stderrText}`);
+  const firstPid = connected.pid;
+
+  const future = new Date(Date.now() + 5000);
+  fs.utimesSync(path.join(releaseDir, 'engine.js'), future, future);
+
+  let restartedPid = null;
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const parsed = readStatus();
+    if (parsed?.state === 'connected' && parsed.pid && parsed.pid !== firstPid) {
+      restartedPid = parsed.pid;
+      break;
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  assert.ok(
+    restartedPid,
+    `engine was not restarted after the release changed; stderr=${stderrText}`
+  );
+
+  bridgeProcess.kill('SIGTERM');
+  await new Promise(resolve => bridgeProcess.once('exit', resolve));
 });
 
 test('bridge.js stop gracefully terminates supervisor and restores Cursor settings', async testCtx => {
@@ -690,6 +773,45 @@ test('isRegisteredInMagpie detects node_modules and local plugins.json specs, an
     })
   );
   assert.equal(isRegisteredInMagpie(localRepo, manifest.name, home, { env: {} }), true);
+
+  // A GitHub spec alone must count as registered when Magpie's checkout of it is the
+  // same tree; otherwise setup.command appends a local-path spec and doubles the agent.
+  const githubHome = makeTemp(testCtx);
+  const githubCheckout = path.join(
+    githubHome,
+    '.config',
+    'magpie',
+    'plugins',
+    'node_modules',
+    'Hill-1024-Magpie-cursor-agent'
+  );
+  fs.mkdirSync(githubCheckout, { recursive: true });
+  fs.writeFileSync(path.join(githubCheckout, 'package.json'), JSON.stringify({ name: manifest.name }));
+  fs.writeFileSync(
+    path.join(githubHome, '.config', 'magpie', 'plugins.json'),
+    JSON.stringify({ plugins: [{ spec: 'https://github.com/Hill-1024/Magpie-cursor-agent' }] })
+  );
+  assert.equal(
+    isRegisteredInMagpie(githubCheckout, manifest.name, githubHome, { env: {} }),
+    true,
+    'a GitHub spec must be matched to its node_modules checkout'
+  );
+
+  // setup may only remove the copy it registered. Removing an unregistered target
+  // would make Magpie delete the user's GitHub install, because `plugin rm` matches
+  // by name rather than by path.
+  assert.equal(
+    shouldRemoveRegisteredCopy(path.join(githubHome, '.local', 'never-registered'), manifest.name, githubHome, {
+      env: {},
+    }),
+    false,
+    'must not remove a copy that is not the registered one'
+  );
+  assert.equal(
+    shouldRemoveRegisteredCopy(githubCheckout, manifest.name, githubHome, { env: {} }),
+    true,
+    'may remove a copy that is itself registered'
+  );
 
   fs.mkdirSync(copiedTarget, { recursive: true });
   const fakeBin = path.join(makeTemp(testCtx), 'magpie');
